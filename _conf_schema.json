@@ -1,0 +1,242 @@
+{
+  "rag_ws_host": {
+    "description": "RAG 服务主机地址",
+    "type": "string",
+    "default": "127.0.0.1",
+    "hint": "喵~_rag 服务的 IP 地址"
+  },
+  "rag_ws_port": {
+    "description": "RAG 服务端口",
+    "type": "int",
+    "default": 8888,
+    "hint": "喵~_rag 服务的 WebSocket 端口"
+  },
+  "raw_kb_id": {
+    "description": "原始文件库 ID",
+    "type": "string",
+    "default": "raw_messages",
+    "hint": "存储原始对话消息的知识库 ID"
+  },
+  "memory_kb_id": {
+    "description": "长记忆保存库 ID",
+    "type": "string",
+    "default": "long_memory",
+    "hint": "存储模型总结后长期记忆的知识库 ID"
+  },
+  "project_kb_id": {
+    "description": "项目库 ID",
+    "type": "string",
+    "default": "projects",
+    "hint": "存储项目模块信息知识库 ID"
+  },
+  "recall_top_k": {
+    "description": "召回条数（Agent工具/管理指令）",
+    "type": "int",
+    "default": 5,
+    "hint": "Agent工具和管理指令检索时返回的最相关结果数量"
+  },
+  "recall_threshold": {
+    "description": "相似度阈值（Agent工具/管理指令）",
+    "type": "float",
+    "default": 0.5,
+    "hint": "Agent工具和管理指令检索时，低于此分数的结果将被过滤"
+  },
+  "direct_input_top_k": {
+    "description": "直接输入召回条数",
+    "type": "int",
+    "default": 5,
+    "hint": "用户直接输入时检索返回的最相关结果数量"
+  },
+  "direct_input_threshold": {
+    "description": "直接输入相似度阈值",
+    "type": "float",
+    "default": 0.3,
+    "hint": "用户直接输入时，低于此分数(30%)的结果将被过滤。注意：此阈值过滤的是向量相似度(vector_score)，启用重排序后建议设为0.3-0.5"
+  },
+  "enable_direct_input_rag": {
+    "description": "启用直接输入RAG检索",
+    "type": "bool",
+    "default": true,
+    "hint": "是否对用户直接输入的消息进行RAG检索并注入上下文"
+  },
+  "enable_rerank": {
+    "description": "启用重排序",
+    "type": "bool",
+    "default": true,
+    "hint": "是否启用 Rerank 模型对结果重排序"
+  },
+  "auto_ingest": {
+    "description": "自动入库消息",
+    "type": "bool",
+    "default": true,
+    "hint": "是否自动将所有消息入库到原始文件库"
+  },
+  "rag_query_prompt": {
+    "description": "RAG 上下文注入提示词",
+    "type": "text",
+    "default": "以下是从知识库中检索到的相关历史信息，请结合这些信息回答用户的问题：\n\n",
+    "hint": "注入到 LLM 请求前的提示词模板"
+  },
+  "extra_kb_ids": {
+    "description": "额外知识库 ID 列表",
+    "type": "text",
+    "default": "",
+    "hint": "用户自定义的知识库 ID，多个用逗号分隔（如：my_notes,work_docs）"
+  },
+  "auto_discover_kb": {
+    "description": "自动发现知识库",
+    "type": "bool",
+    "default": false,
+    "hint": "启动时自动获取 RAG 服务所有知识库并纳入检索范围"
+  },
+  "batch_count_threshold": {
+    "description": "攒批条数阈值",
+    "type": "int",
+    "default": 10,
+    "hint": "消息攒够多少条后自动入库"
+  },
+  "batch_length_threshold": {
+    "description": "攒批字数阈值",
+    "type": "int",
+    "default": 1000,
+    "hint": "消息累计多少字后自动入库"
+  },
+  "batch_timeout_hours": {
+    "description": "攒批超时时间（小时）",
+    "type": "float",
+    "default": 24.0,
+    "hint": "未达阈值时，超过多少小时后自动入库"
+  },
+  "ai_bot_name": {
+    "description": "AI智能体名称",
+    "type": "string",
+    "default": "AI助手",
+    "hint": "AI智能体的名称，用于入库记录"
+  },
+  "web_default_username": {
+    "description": "Web默认用户名",
+    "type": "string",
+    "default": "Web用户",
+    "hint": "Web对话时未指定用户名时使用的默认名称"
+  },
+  "user_id_name_mapping": {
+    "description": "用户ID到用户名映射",
+    "type": "text",
+    "default": "",
+    "hint": "根据对话ID配置用户名，格式：ID1=用户名1,ID2=用户名2（如：123456=小明,789012=小红）"
+  },
+  "user_alias_mapping": {
+    "description": "用户别名映射",
+    "type": "text",
+    "default": "",
+    "hint": "指定某人为某人，格式：用户ID=别名（如：123456=张三的账号）"
+  },
+  "enable_ai_identity_check": {
+    "description": "启用AI身份判断",
+    "type": "bool",
+    "default": false,
+    "hint": "让AI结合过去消息智能判断是不是某人（测试功能）"
+  },
+  "summary_recall_top_k": {
+    "description": "总结召回条数",
+    "type": "int",
+    "default": 20,
+    "hint": "/rag_summary 指令检索时返回的消息数量"
+  },
+  "summary_prompt": {
+    "description": "总结提示词",
+    "type": "text",
+    "default": "请对以下对话消息内容做出总结，便于记忆与理解，不要超过300字：\n\n",
+    "hint": "生成总结时使用的提示词模板"
+  },
+  "summary_count_threshold": {
+    "description": "自动总结消息条数阈值",
+    "type": "int",
+    "default": 50,
+    "hint": "某个群/用户缓冲区消息条数累计达到此值后，除了入原始文件库，还会调用 LLM 总结并入库到长期记忆保存库"
+  },
+  "kb_permissions": {
+    "description": "知识库权限配置",
+    "type": "text",
+    "default": "projects=3",
+    "hint": "知识库读取权限，格式：kb_id=权限值（0=任何人可读，1=仅许可用户可读，3=仅管理员可读），多个用逗号分隔。原始文件库/长期记忆库默认权限0无需配置。示例：projects=3,my_notes=1"
+  },
+  "permitted_users": {
+    "description": "许可读取用户库的用户ID",
+    "type": "text",
+    "default": "",
+    "hint": "允许读取权限=1（用户自定义库）的用户ID列表，多个用逗号分隔（如：123456,789012）"
+  },
+  "keyword_search_top_k": {
+    "description": "关键词检索返回条数",
+    "type": "int",
+    "default": 5,
+    "hint": "LLM 请求钩子中 keyword_search（FTS 关键词检索）返回的结果数量"
+  },
+  "keyword_search_min_score": {
+    "description": "关键词检索最低分数",
+    "type": "float",
+    "default": 0.0,
+    "hint": "keyword_search 的最低 FTS 累计分数阈值，低于此分数的结果将被过滤"
+  },
+  "enable_keyword_search": {
+    "description": "启用关键词检索增强",
+    "type": "bool",
+    "default": true,
+    "hint": "在 LLM 请求钩子中，除向量检索交集外，是否额外调用 keyword_search 做关键词检索并去重追加"
+  },
+  "replace_native_kb": {
+    "description": "替代原生知识库工具",
+    "type": "bool",
+    "default": true,
+    "hint": "在 on_llm_request 中移除 AstrBot 原生 astr_kb_search 工具，避免 LLM 联想到其他知识库工具，并在 system_prompt 注入引导语让 LLM 优先使用本项目工具"
+  },
+  "kb_agentic_mode": {
+    "description": "Agent 工具模式",
+    "type": "bool",
+    "default": true,
+    "hint": "模仿 AstrBot 原生 _apply_kb：True=注册 arecall_to_ragFragment 等工具到 req.func_tool 让 LLM 自主调用；False=仅自动注入上下文"
+  },
+  "auto_inject_context": {
+    "description": "自动注入 RAG 上下文",
+    "type": "bool",
+    "default": true,
+    "hint": "是否在 on_llm_request 中自动检索并注入 RAG 上下文（与 Agent 工具模式独立，可同时启用）"
+  },
+  "tool_priority_prompt": {
+    "description": "工具优先级引导语",
+    "type": "text",
+    "default": "",
+    "hint": "注入到 system_prompt 的引导语，让 LLM 优先使用本项目工具。留空则使用默认引导语"
+  },
+  "rag_repo_url": {
+    "description": "RAG 仓库地址",
+    "type": "string",
+    "default": "https://github.com/ShaoNianGao/cat-c-_rag/releases/",
+    "hint": "RAG 二进制文件的 GitHub Release 地址，插件会自动从此地址下载对应系统的包"
+  },
+  "rag_auto_update": {
+    "description": "自动更新 RAG",
+    "type": "bool",
+    "default": false,
+    "hint": "启用后，插件启动时检查 GitHub 最新版本，版本不同则自动下载更新（保留 config.json 等用户数据）"
+  },
+  "rag_mirror_urls": {
+    "description": "下载加速镜像",
+    "type": "text",
+    "default": "",
+    "hint": "GitHub 下载加速镜像前缀列表，逗号分隔。留空则使用内置镜像：ghproxy.com、mirror.ghproxy.com、gh-proxy.com、github.moeyy.xyz 等"
+  },
+  "rag_asset_name_win": {
+    "description": "Windows 包匹配关键字",
+    "type": "string",
+    "default": "win",
+    "hint": "从 Release 资产列表中匹配 Windows 包的关键字（资产名包含此关键字则视为 Windows 包）"
+  },
+  "rag_asset_name_linux": {
+    "description": "Linux 包匹配关键字",
+    "type": "string",
+    "default": "linux",
+    "hint": "从 Release 资产列表中匹配 Linux 包的关键字（资产名包含此关键字则视为 Linux 包）"
+  }
+}
