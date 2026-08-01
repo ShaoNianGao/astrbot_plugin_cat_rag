@@ -1,10 +1,10 @@
 name: astrbot_plugin_cat_rag
 display_name: 喵~_rag 知识库
 desc: ~源于cat-c-rag知识库的项目。可通过alist增量备份以及跨平台部署。AstrBot RAG 知识库插件，通过挂载 喵~_rag 服务实现长期记忆、群聊总结、项目管理，突破上下文限制。（安装本插件会湮灭掉，其实也就是代替原astrbot知识库agent部分）
-version: 1.0.0
+version: 1.0.2
 author: 喵~
 repo: https://github.com/ShaoNianGao/astrbot_plugin_cat_rag
-short_desc: RAG 知识库插件，支持自动记忆、智能检索、上下文注入
+short_desc: RAG 知识库插件，支持自动记忆、智能检索、上下文注入、插件 Skill
 support_platforms:
   - aiocqhttp
   - telegram
@@ -13,3 +13,12 @@ support_platforms:
   - dingtalk
   - wecom
 astrbot_version: ">=4.16,<5"
+
+# 插件 Skill（安装后自动加载并注入到 system_prompt）
+skill:
+  file: skill.md
+  format: yaml_frontmatter + markdown
+  inject_to: system_prompt
+  reload_command: /rag_reload_skill
+  view_command: /rag_skill
+  toggle_config: enable_skill_injection

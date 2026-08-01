@@ -1252,6 +1252,16 @@ class CatRagPlugin(Star):
         )
         self._tool_priority_prompt = config.get("tool_priority_prompt", "") or _default_priority_prompt
 
+        # ─── Skill 配置（安装插件后可被调用的插件级 Skill 描述）───
+        # Skill 文件位于插件目录下，默认 skill.md
+        # 加载后会注入到 LLM 请求的 system_prompt 中，指导 LLM 主动使用 RAG 工具
+        self._enable_skill_injection = config.get("enable_skill_injection", True)
+        self._skill_file = config.get("skill_file", "skill.md")
+        self._skill_metadata: dict = {}
+        self._skill_body: str = ""
+        # 在 __init__ 阶段同步加载（轻量文件 IO，不阻塞异步初始化）
+        self._load_skill()
+
         # RAG 二进制下载与更新管理器
         self._rag_downloader = RagDownloader(RAG_DIR, config)
 
@@ -1464,6 +1474,118 @@ class CatRagPlugin(Star):
         except Exception:
             pass
         return False
+
+    # ─── Skill 加载与注入 ──────────────────────────────────────────────────
+
+    def _load_skill(self):
+        """加载并解析插件 Skill 文件（YAML 头 + Markdown 正文）
+
+        文件位置：插件目录/skill.md（可通过配置 skill_file 修改）
+        格式：
+            ---
+            name: xxx
+            description: xxx
+            allowed-tools: [tool1, tool2]
+            ---
+            # 正文 Markdown
+
+        解析结果存入 self._skill_metadata（dict）与 self._skill_body（str）
+        加载失败不会抛出异常，仅记录日志并保持空内容
+        """
+        skill_path = os.path.join(PLUGIN_DIR, self._skill_file)
+        if not os.path.exists(skill_path):
+            logger.warning(f"[CatRAG] Skill 文件不存在: {skill_path}（Skill 注入将自动跳过）")
+            return
+
+        try:
+            with open(skill_path, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            # 匹配首段 --- ... --- 的 YAML 头
+            match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", content, re.DOTALL)
+            if not match:
+                # 没有 YAML 头：将整个文件视作正文
+                logger.warning(f"[CatRAG] Skill 文件缺少 YAML 头（---），将整文件作为正文: {skill_path}")
+                self._skill_metadata = {}
+                self._skill_body = content.strip()
+                return
+
+            frontmatter = match.group(1)
+            body = match.group(2).strip()
+
+            # 极简 YAML 解析（仅支持本 Skill 文件用到的字段类型：字符串/列表/布尔）
+            # 避免引入 PyYAML 依赖，保持 requirements.txt 不变
+            meta: dict = {}
+            current_list_key: Optional[str] = None
+            for raw_line in frontmatter.split("\n"):
+                line = raw_line.rstrip()
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.startswith("- ") and current_list_key:
+                    # 列表项：追加到当前列表键
+                    item = stripped[2:].strip()
+                    # 去掉两端引号
+                    if (item.startswith('"') and item.endswith('"')) or \
+                       (item.startswith("'") and item.endswith("'")):
+                        item = item[1:-1]
+                    meta[current_list_key].append(item)
+                elif ":" in stripped:
+                    key, value = stripped.split(":", 1)
+                    key = key.strip()
+                    value = value.strip()
+                    if not value:
+                        # 可能是列表开头：例如 `allowed-tools:` 后无值
+                        meta[key] = []
+                        current_list_key = key
+                    else:
+                        # 字符串值：去掉两端引号
+                        if (value.startswith('"') and value.endswith('"')) or \
+                           (value.startswith("'") and value.endswith("'")):
+                            value = value[1:-1]
+                        meta[key] = value
+                        current_list_key = None
+
+            self._skill_metadata = meta
+            self._skill_body = body
+
+            skill_name = meta.get("name", "?")
+            allowed = meta.get("allowed-tools", []) or []
+            logger.info(
+                f"[CatRAG] Skill 加载成功: name={skill_name}, "
+                f"allowed-tools={allowed}, body={len(body)} 字符"
+            )
+        except Exception as e:
+            logger.error(f"[CatRAG] 加载 Skill 文件失败: {e}")
+            self._skill_metadata = {}
+            self._skill_body = ""
+
+    def _build_skill_injection(self) -> str:
+        """构造注入到 system_prompt 的 Skill 文本块
+
+        拼接规则：
+        - 若 Skill 有 description，添加一句「本 Skill 描述」便于 LLM 识别
+        - 若 Skill 有 allowed-tools，列出可用工具名
+        - 最后拼接 Skill 正文（Markdown 格式）
+        """
+        if not self._skill_body:
+            return ""
+
+        meta = self._skill_metadata or {}
+        desc = meta.get("description", "").strip()
+        allowed = meta.get("allowed-tools", []) or []
+        version = meta.get("version", "").strip()
+
+        parts = ["\n\n# 喵~_rag 插件 Skill（已加载）"]
+        if version:
+            parts.append(f"\n<!-- Skill 版本: {version} -->")
+        if desc:
+            parts.append(f"\n> Skill 描述：{desc}")
+        if allowed:
+            tool_list = "、".join(str(t) for t in allowed)
+            parts.append(f"\n> 本 Skill 允许使用的工具：{tool_list}")
+        parts.append(f"\n\n{self._skill_body}\n")
+        return "".join(parts)
 
     # ─── 身份与会话解析 ──────────────────────────────────────────────────
 
@@ -1907,6 +2029,19 @@ class CatRagPlugin(Star):
             else:
                 request.system_prompt = guidance
             logger.info(f"[CatRAG] 已注入工具优先级引导语")
+
+        # 注入插件 Skill 内容（指导 LLM 在聊天/项目场景下主动使用 RAG 工具）
+        # 注入位置：紧跟在工具优先级引导语之后，便于 LLM 先看到工具列表再看使用规则
+        if self._enable_skill_injection and self._skill_body and hasattr(request, "system_prompt"):
+            skill_block = self._build_skill_injection()
+            if skill_block:
+                if request.system_prompt:
+                    request.system_prompt = request.system_prompt + skill_block
+                else:
+                    request.system_prompt = skill_block
+                logger.info(
+                    f"[CatRAG] 已注入 Skill 内容到 system_prompt（{len(self._skill_body)} 字符）"
+                )
 
         # 注入用户身份信息到 system_prompt
         if hasattr(request, "system_prompt"):
@@ -2730,6 +2865,8 @@ class CatRagPlugin(Star):
             "  /rag_project     - 项目信息入库（管理员）\n"
             "  /rag_update      - 检查并更新 RAG 二进制（管理员）\n"
             "  /rag_clear       - 清空原始文件库（管理员）\n"
+            "  /rag_skill       - 查看已加载的插件 Skill\n"
+            "  /rag_reload_skill - 重新加载插件 Skill（管理员）\n"
             "  /rag_help        - 显示本帮助\n\n"
             "自动功能：\n"
             "  - 消息按群ID/用户ID隔离攒批入库到原始文件库\n"
@@ -2739,13 +2876,96 @@ class CatRagPlugin(Star):
             "    注入方式：extra_user_content_parts.append(TextPart.mark_as_temp())（临时不入库）\n"
             "  - 替代原生知识库：移除 astr_kb_search，注册本项目 3 个工具 + system_prompt 引导语\n"
             "  - 三级权限体系（0=任何人可读 / 1=许可用户 / 3=管理员）\n"
-            "  - 支持用户自定义知识库（配置 extra_kb_ids 或 auto_discover_kb）\n\n"
+            "  - 支持用户自定义知识库（配置 extra_kb_ids 或 auto_discover_kb）\n"
+            "  - 插件 Skill 注入：加载 skill.md 注入到 system_prompt，\n"
+            "    指导 LLM 在聊天/项目场景下主动调用 RAG 工具（可开关）\n\n"
             "Agent 工具（LLM 自主调用，替代原生 astr_kb_search）：\n"
             "  - arecall_to_ragFragment - [首选]跨所有库召回片段\n"
             "  - get_ragRepository     - 获取库列表/单库检索\n"
             "  - rag_warehousing       - 入库到指定库"
         )
         yield event.plain_result(help_text)
+
+    @filter.command("rag_skill", alias={"rag查看skill", "rag查看Skill"})
+    async def rag_skill(self, event: AstrMessageEvent):
+        """查看当前已加载的插件 Skill 信息
+
+        用法：/rag_skill
+        展示 Skill 的元数据（name/description/allowed-tools/version）以及正文长度
+        加 `[详细]` 参数可查看完整正文
+        """
+        if not self._skill_body and not self._skill_metadata:
+            yield event.plain_result(
+                "当前未加载任何 Skill 喵~ QAQ\n"
+                f"请确认插件目录下存在 Skill 文件：{os.path.join(PLUGIN_DIR, self._skill_file)}"
+            )
+            return
+
+        meta = self._skill_metadata or {}
+        name = meta.get("name", "?")
+        display_name = meta.get("display_name", "")
+        version = meta.get("version", "?")
+        author = meta.get("author", "?")
+        desc = meta.get("description", "")
+        allowed = meta.get("allowed-tools", []) or []
+
+        lines = [
+            "[喵~_rag 插件 Skill 状态]",
+            f"  名称: {name}" + (f" ({display_name})" if display_name else ""),
+            f"  版本: {version}",
+            f"  作者: {author}",
+            f"  允许工具: {allowed}",
+            f"  描述: {desc}",
+            f"  正文长度: {len(self._skill_body)} 字符",
+            f"  注入开关: {'开启' if self._enable_skill_injection else '关闭'}",
+            f"  文件路径: {os.path.join(PLUGIN_DIR, self._skill_file)}",
+        ]
+
+        # 详细模式：追加正文预览
+        args = event.message_str.split()
+        if len(args) > 1 and args[1] in ("详细", "detail", "-v"):
+            preview = self._skill_body
+            if len(preview) > 1500:
+                preview = preview[:1500] + "\n...（已截断，完整内容请直接查看文件）"
+            lines.append(f"\n===== Skill 正文预览 =====\n{preview}")
+
+        yield event.plain_result("\n".join(lines))
+
+    @filter.command("rag_reload_skill", admin=True, alias={"rag重载skill", "rag重载Skill"})
+    async def rag_reload_skill(self, event: AstrMessageEvent):
+        """管理员指令：重新加载插件 Skill 文件
+
+        用法：/rag_reload_skill
+        无需重启插件，立即重新读取 skill.md（位置由配置 skill_file 决定），
+        下次 LLM 请求即生效。可在编辑 skill.md 后使用此命令热重载。
+        """
+        try:
+            # 记录重载前的状态
+            old_name = self._skill_metadata.get("name", "?") if self._skill_metadata else "(空)"
+            old_len = len(self._skill_body) if self._skill_body else 0
+
+            # 重新加载
+            self._load_skill()
+
+            new_name = self._skill_metadata.get("name", "?") if self._skill_metadata else "(空)"
+            new_len = len(self._skill_body) if self._skill_body else 0
+            allowed = self._skill_metadata.get("allowed-tools", []) or []
+
+            status = "成功" if self._skill_body else "失败（文件为空或解析失败）"
+            yield event.plain_result(
+                f"Skill 重载{status}喵~\n\n"
+                f"  旧: {old_name} ({old_len} 字符)\n"
+                f"  新: {new_name} ({new_len} 字符)\n"
+                f"  允许工具: {allowed}\n"
+                f"  文件: {os.path.join(PLUGIN_DIR, self._skill_file)}\n\n"
+                f"下次 LLM 请求即生效，无需重启插件。"
+            )
+            logger.info(
+                f"[CatRAG] Skill 重载{status}: {old_name}({old_len}) -> {new_name}({new_len})"
+            )
+        except Exception as e:
+            logger.error(f"[CatRAG] 重载 Skill 失败: {e}")
+            yield event.plain_result(f"重载 Skill 失败: {e}")
 
     # ─── 生命周期 ──────────────────────────────────────────────────────────
 

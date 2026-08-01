@@ -29,7 +29,17 @@ AstrBot RAG 知识库插件，通过挂载 喵~_rag 服务实现长期记忆、�
 - `/rag_project <项目名> <内容>` - 项目信息结构化入库（管理员）
 - `/rag_update` - 检查并更新 RAG 二进制到 GitHub 最新版本（管理员）
 - `/rag_clear` - 清空原始文件库（管理员）
+- `/rag_skill` - 查看已加载的插件 Skill
+- `/rag_reload_skill` - 重新加载插件 Skill（管理员，无需重启）
 - `/rag_help` - 显示帮助信息
+
+### 插件 Skill（指导 LLM 主动调用 RAG 工具）
+插件内置 `skill.md`（YAML 头 + Markdown 正文），加载后会自动注入到 LLM 请求的 system_prompt 中，指导 LLM 在以下场景主动使用 RAG 工具：
+- **聊天场景**：用户问题/群聊内容不清晰、涉及人名/事件/时间时，构造多角度查询从历史消息/长期记忆中召回
+- **项目场景**：跟新项目时与库中已有内容对齐；新项目时先查找是否已存在；不确认时询问用户项目名
+- **主动入库**：项目更新时按 `[项目名][目的][版本][改动版本]描述` 格式入库到项目库（单条 ≤ 1000 字）
+
+可通过配置 `enable_skill_injection`（默认 true）关闭注入；编辑 `skill.md` 后用 `/rag_reload_skill` 热重载。
 
 ### 三个知识库
 1. **原始文件库** (`raw_messages`)：存储原始对话消息
@@ -90,6 +100,12 @@ AstrBot RAG 知识库插件，通过挂载 喵~_rag 服务实现长期记忆、�
 | `kb_agentic_mode` | true | Agent 工具模式（注册工具给 LLM 自主调用） |
 | `auto_inject_context` | true | 自动注入 RAG 上下文 |
 | `tool_priority_prompt` | （默认引导语） | 注入 system_prompt 的引导语 |
+
+### Skill 配置
+| 配置项 | 默认值 | 说明 |
+|--------|--------|------|
+| `enable_skill_injection` | true | 是否将 `skill.md` 内容注入到 LLM 的 system_prompt |
+| `skill_file` | skill.md | Skill 文件路径（相对插件目录） |
 
 ## WebUI 管理
 

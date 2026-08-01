@@ -244,5 +244,17 @@
     "type": "string",
     "default": "linux",
     "hint": "从 Release 资产列表中匹配 Linux 包的关键字（资产名包含此关键字则视为 Linux 包）"
+  },
+  "enable_skill_injection": {
+    "description": "启用插件 Skill 注入",
+    "type": "bool",
+    "default": true,
+    "hint": "是否将插件目录下的 skill.md 内容作为 Skill 注入到 LLM 请求的 system_prompt 中，指导 LLM 主动使用 RAG 工具（聊天/项目场景下查询/入库）"
+  },
+  "skill_file": {
+    "description": "Skill 文件路径（相对插件目录）",
+    "type": "string",
+    "default": "skill.md",
+    "hint": "Skill 文件位置，默认插件目录下的 skill.md。支持 YAML 头（name/description/allowed-tools）+ Markdown 正文。修改路径后需重启或执行 /rag_reload_skill"
   }
 }
