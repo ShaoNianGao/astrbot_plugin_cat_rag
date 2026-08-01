@@ -161,11 +161,11 @@
     "default": "projects=3",
     "hint": "知识库读取权限，格式：kb_id=权限值（0=任何人可读，1=仅许可用户可读，3=仅管理员可读），多个用逗号分隔。原始文件库/长期记忆库默认权限0无需配置。示例：projects=3,my_notes=1"
   },
-  "cache_blacklist_kbs": {
-    "description": "不使用缓存的知识库",
+  "cache_allowlist_kbs": {
+    "description": "使用缓存的知识库",
     "type": "text",
     "default": "",
-    "hint": "黑名单：列出查询时不使用缓存的知识库 ID（多个用逗号分隔，如：my_drafts,work_notes）。默认查询所有库都使用缓存。"
+    "hint": "白名单：列出查询时启用缓存的知识库 ID（多个用逗号分隔，如：long_memory,projects）。默认所有库都不用缓存，以获取最新结果。"
   },
   "permitted_users": {
     "description": "许可读取用户库的用户ID",

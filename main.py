@@ -227,11 +227,11 @@ class RagClient:
     async def recall(self, query: str, kb_id: str = "raw_messages",
                      top_k: int = 5, threshold: float = 0.5,
                      rerank: bool = True, tags: list = None,
-                     use_cache: bool = True,
-                     cache_blacklist: set = None) -> dict:
-        # 若 kb_id 在缓存黑名单中，则强制不使用缓存
-        if cache_blacklist is not None and kb_id in cache_blacklist:
-            use_cache = False
+                     use_cache: bool = False,
+                     cache_allowlist: set = None) -> dict:
+        # 仅命中缓存白名单的 kb_id 才走缓存；默认全不走缓存以保证数据最新
+        if cache_allowlist is not None and kb_id in cache_allowlist:
+            use_cache = True
         return await self.call("recall", {
             "query": query, "kb_id": kb_id, "top_k": top_k,
             "threshold": threshold, "rerank": rerank,
@@ -249,16 +249,16 @@ class RagClient:
 
     async def recall_all_kbs(self, query: str, kb_ids: list,
                              top_k: int = 5, threshold: float = 0.5,
-                             rerank: bool = True, use_cache: bool = True,
-                             cache_blacklist: set = None) -> list:
-        """跨多个知识库检索，合并结果。命中缓存黑名单的库强制跳过缓存。"""
+                             rerank: bool = True, use_cache: bool = False,
+                             cache_allowlist: set = None) -> list:
+        """跨多个知识库检索，合并结果。默认不用缓存，仅命中白名单的库启用缓存。"""
         all_results = []
         for kb_id in kb_ids:
             try:
                 resp = await self.recall(
                     query, kb_id, top_k, threshold,
                     rerank=rerank, use_cache=use_cache,
-                    cache_blacklist=cache_blacklist,
+                    cache_allowlist=cache_allowlist,
                 )
                 results = resp.get("results", []) if resp else []
                 logger.info(f"[CatRAG] recall_all_kbs: kb={kb_id}, query='{query}', 返回{len(results)}条")
@@ -1008,7 +1008,7 @@ if HAS_AGENT:
                     top_k=int(top_k),
                     threshold=plugin._recall_threshold,
                     rerank=plugin._enable_rerank,
-                    cache_blacklist=getattr(plugin, "_cache_blacklist", None),
+                    cache_allowlist=getattr(plugin, "_cache_allowlist", None),
                 )
 
                 if not results:
@@ -1087,7 +1087,7 @@ if HAS_AGENT:
                     top_k=int(top_k),
                     threshold=plugin._recall_threshold,
                     rerank=plugin._enable_rerank,
-                    cache_blacklist=getattr(plugin, "_cache_blacklist", None),
+                    cache_allowlist=getattr(plugin, "_cache_allowlist", None),
                 )
                 if resp is None:
                     resp = {}
@@ -1197,11 +1197,11 @@ class CatRagPlugin(Star):
         self._extra_kb_ids = [kb.strip() for kb in extra_kb_str.split(",") if kb.strip()]
         self._auto_discover_kb = config.get("auto_discover_kb", False)
 
-        # 缓存黑名单：默认所有库都使用缓存，列出的库强制跳过缓存
-        blacklist_str = config.get("cache_blacklist_kbs", "")
-        self._cache_blacklist: set = {kb.strip() for kb in blacklist_str.split(",") if kb.strip()}
-        if self._cache_blacklist:
-            logger.info(f"[CatRAG] 缓存黑名单（不使用缓存的库）: {sorted(self._cache_blacklist)}")
+        # 缓存白名单：默认所有库都不用缓存，列出的库才使用缓存
+        allowlist_str = config.get("cache_allowlist_kbs", "")
+        self._cache_allowlist: set = {kb.strip() for kb in allowlist_str.split(",") if kb.strip()}
+        if self._cache_allowlist:
+            logger.info(f"[CatRAG] 缓存白名单（启用缓存的库）: {sorted(self._cache_allowlist)}")
 
         self._all_kb_ids = []  # 运行时填充
         
@@ -1976,7 +1976,7 @@ class CatRagPlugin(Star):
                         top_k=self._direct_input_top_k,
                         threshold=self._direct_input_threshold,
                         rerank=self._enable_rerank,
-                        cache_blacklist=self._cache_blacklist,
+                        cache_allowlist=self._cache_allowlist,
                     )
                     user_context_ids = {r.get("id") for r in user_context_results if r and r.get("id")}
                     logger.info(f"[CatRAG] 以用户名 '{user_name}' 检索到 {len(user_context_results)} 条历史对话")
@@ -1990,7 +1990,7 @@ class CatRagPlugin(Star):
                 top_k=self._direct_input_top_k,
                 threshold=self._direct_input_threshold,
                 rerank=self._enable_rerank,
-                cache_blacklist=self._cache_blacklist,
+                cache_allowlist=self._cache_allowlist,
             )
             query_result_ids = {r.get("id") for r in query_results if r and r.get("id")}
             logger.info(f"[CatRAG] 以用户输入 '{query}' 检索到 {len(query_results)} 条结果")
@@ -2249,9 +2249,8 @@ class CatRagPlugin(Star):
                     threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                     rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
                     tags=tags_to_search,  # 使用标签过滤
-                    # 管理员手动总结：强制不走缓存拿最新数据
+                    # 管理员手动总结：绕过白名单强制不走缓存拿最新数据
                     use_cache=False,
-                    cache_blacklist=self._cache_blacklist,
                 )
                 
                 logger.info(f"[CatRAG] 标签检索原始响应: {recall_result}")
@@ -2276,9 +2275,8 @@ class CatRagPlugin(Star):
                         top_k=self._summary_recall_top_k,
                         threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                         rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
-                        # 管理员手动总结：强制不走缓存拿最新数据
+                        # 管理员手动总结：绕过白名单强制不走缓存拿最新数据
                         use_cache=False,
-                        cache_blacklist=self._cache_blacklist,
                     )
                     
                     logger.info(f"[CatRAG] 纯文本检索原始响应: {recall_result}")
@@ -2302,9 +2300,8 @@ class CatRagPlugin(Star):
                     top_k=self._summary_recall_top_k,
                     threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                     rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
-                    # 管理员手动总结：强制不走缓存拿最新数据
+                    # 管理员手动总结：绕过白名单强制不走缓存拿最新数据
                     use_cache=False,
-                    cache_blacklist=self._cache_blacklist,
                 )
                 
                 logger.info(f"[CatRAG] 纯文本检索原始响应: {recall_result}")
