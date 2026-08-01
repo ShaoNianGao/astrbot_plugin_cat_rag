@@ -227,7 +227,11 @@ class RagClient:
     async def recall(self, query: str, kb_id: str = "raw_messages",
                      top_k: int = 5, threshold: float = 0.5,
                      rerank: bool = True, tags: list = None,
-                     use_cache: bool = True) -> dict:
+                     use_cache: bool = True,
+                     cache_blacklist: set = None) -> dict:
+        # 若 kb_id 在缓存黑名单中，则强制不使用缓存
+        if cache_blacklist is not None and kb_id in cache_blacklist:
+            use_cache = False
         return await self.call("recall", {
             "query": query, "kb_id": kb_id, "top_k": top_k,
             "threshold": threshold, "rerank": rerank,
@@ -245,12 +249,17 @@ class RagClient:
 
     async def recall_all_kbs(self, query: str, kb_ids: list,
                              top_k: int = 5, threshold: float = 0.5,
-                             rerank: bool = True, use_cache: bool = True) -> list:
-        """跨多个知识库检索，合并结果"""
+                             rerank: bool = True, use_cache: bool = True,
+                             cache_blacklist: set = None) -> list:
+        """跨多个知识库检索，合并结果。命中缓存黑名单的库强制跳过缓存。"""
         all_results = []
         for kb_id in kb_ids:
             try:
-                resp = await self.recall(query, kb_id, top_k, threshold, rerank=rerank, use_cache=use_cache)
+                resp = await self.recall(
+                    query, kb_id, top_k, threshold,
+                    rerank=rerank, use_cache=use_cache,
+                    cache_blacklist=cache_blacklist,
+                )
                 results = resp.get("results", []) if resp else []
                 logger.info(f"[CatRAG] recall_all_kbs: kb={kb_id}, query='{query}', 返回{len(results)}条")
                 for r in results:
@@ -999,7 +1008,7 @@ if HAS_AGENT:
                     top_k=int(top_k),
                     threshold=plugin._recall_threshold,
                     rerank=plugin._enable_rerank,
-                    use_cache=False
+                    cache_blacklist=getattr(plugin, "_cache_blacklist", None),
                 )
 
                 if not results:
@@ -1078,7 +1087,7 @@ if HAS_AGENT:
                     top_k=int(top_k),
                     threshold=plugin._recall_threshold,
                     rerank=plugin._enable_rerank,
-                    use_cache=False
+                    cache_blacklist=getattr(plugin, "_cache_blacklist", None),
                 )
                 if resp is None:
                     resp = {}
@@ -1187,6 +1196,13 @@ class CatRagPlugin(Star):
         extra_kb_str = config.get("extra_kb_ids", "")
         self._extra_kb_ids = [kb.strip() for kb in extra_kb_str.split(",") if kb.strip()]
         self._auto_discover_kb = config.get("auto_discover_kb", False)
+
+        # 缓存黑名单：默认所有库都使用缓存，列出的库强制跳过缓存
+        blacklist_str = config.get("cache_blacklist_kbs", "")
+        self._cache_blacklist: set = {kb.strip() for kb in blacklist_str.split(",") if kb.strip()}
+        if self._cache_blacklist:
+            logger.info(f"[CatRAG] 缓存黑名单（不使用缓存的库）: {sorted(self._cache_blacklist)}")
+
         self._all_kb_ids = []  # 运行时填充
         
         # 攒批入库配置
@@ -1771,6 +1787,62 @@ class CatRagPlugin(Star):
             identity_name=identity_name, identity_id=identity_id, umo=umo
         )
 
+    # ─── LLM 响应钩子：AI 回复入库 ───────────────────────────────────────────
+
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, response):
+        """监听 LLM 响应，将 AI 回复也入库到原始文件库
+
+        格式与用户消息一致：【时间_AI名_AI标识】：内容
+        """
+        if not self._kb_ready or not self._auto_ingest:
+            return
+
+        try:
+            # 获取 AI 回复文本
+            reply_text = ""
+            if hasattr(response, "completion_text"):
+                reply_text = response.completion_text or ""
+            elif hasattr(response, "completion"):
+                reply_text = getattr(response, "completion", "") or ""
+
+            # 兜底：从 result_chain 提取纯文本
+            if not reply_text and hasattr(response, "result_chain"):
+                try:
+                    chain = response.result_chain
+                    if chain:
+                        reply_text = chain.get_plain_text() or ""
+                except Exception:
+                    pass
+
+            reply_text = (reply_text or "").strip()
+            if not reply_text:
+                return
+
+            # 跳过工具调用产生的中间结果（role 不为 assistant 的）
+            role = getattr(response, "role", "assistant")
+            if role and role != "assistant":
+                return
+
+            # 解析会话信息（与 on_message 共用同一缓冲区）
+            session_key, identity_name, identity_id, _, platform = self._get_session_info(event)
+            umo = event.unified_msg_origin
+
+            # AI 消息入库：user_name=AI名, user_id="ai_bot"
+            await self._add_to_buffer(
+                text=reply_text,
+                user_name=self._ai_bot_name,
+                user_id="ai_bot",
+                source=platform,
+                session_key=session_key,
+                identity_name=identity_name,
+                identity_id=identity_id,
+                umo=umo,
+            )
+            logger.debug(f"[CatRAG] AI 回复入库: 会话={session_key}, 长度={len(reply_text)}")
+        except Exception as e:
+            logger.warning(f"[CatRAG] AI 回复入库失败: {e}")
+
     # ─── LLM 请求钩子：注入 RAG 上下文 ─────────────────────────────────────
 
     @filter.on_llm_request()
@@ -1904,7 +1976,7 @@ class CatRagPlugin(Star):
                         top_k=self._direct_input_top_k,
                         threshold=self._direct_input_threshold,
                         rerank=self._enable_rerank,
-                        use_cache=False
+                        cache_blacklist=self._cache_blacklist,
                     )
                     user_context_ids = {r.get("id") for r in user_context_results if r and r.get("id")}
                     logger.info(f"[CatRAG] 以用户名 '{user_name}' 检索到 {len(user_context_results)} 条历史对话")
@@ -1918,7 +1990,7 @@ class CatRagPlugin(Star):
                 top_k=self._direct_input_top_k,
                 threshold=self._direct_input_threshold,
                 rerank=self._enable_rerank,
-                use_cache=False
+                cache_blacklist=self._cache_blacklist,
             )
             query_result_ids = {r.get("id") for r in query_results if r and r.get("id")}
             logger.info(f"[CatRAG] 以用户输入 '{query}' 检索到 {len(query_results)} 条结果")
@@ -2177,7 +2249,9 @@ class CatRagPlugin(Star):
                     threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                     rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
                     tags=tags_to_search,  # 使用标签过滤
-                    use_cache=False
+                    # 管理员手动总结：强制不走缓存拿最新数据
+                    use_cache=False,
+                    cache_blacklist=self._cache_blacklist,
                 )
                 
                 logger.info(f"[CatRAG] 标签检索原始响应: {recall_result}")
@@ -2202,7 +2276,9 @@ class CatRagPlugin(Star):
                         top_k=self._summary_recall_top_k,
                         threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                         rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
-                        use_cache=False
+                        # 管理员手动总结：强制不走缓存拿最新数据
+                        use_cache=False,
+                        cache_blacklist=self._cache_blacklist,
                     )
                     
                     logger.info(f"[CatRAG] 纯文本检索原始响应: {recall_result}")
@@ -2226,7 +2302,9 @@ class CatRagPlugin(Star):
                     top_k=self._summary_recall_top_k,
                     threshold=0.3,  # 降低向量检索阈值，让rerank发挥作用
                     rerank=True,  # 启用重排序，基于rerank_score进行阈值过滤
-                    use_cache=False
+                    # 管理员手动总结：强制不走缓存拿最新数据
+                    use_cache=False,
+                    cache_blacklist=self._cache_blacklist,
                 )
                 
                 logger.info(f"[CatRAG] 纯文本检索原始响应: {recall_result}")

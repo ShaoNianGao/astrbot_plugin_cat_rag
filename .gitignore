@@ -1,0 +1,27 @@
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.slnx
+*.sqlite
+
+# RAG 二进制（首次启动自动从 GitHub Release 下载）
+c_rag/rag/win/rag库.exe
+c_rag/rag/win/*.dll
+c_rag/rag/win/*.pdb
+c_rag/rag/linux/c_rag_server
+c_rag/rag/linux/*.so
+c_rag/rag/version.txt
+
+# 日志和临时文件
+*.log
+*.pid
+c_rag/rag/*/data/
+c_rag/rag/*/rag_server.log
+c_rag/rag/*/rag_server.pid
+
