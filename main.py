@@ -1564,9 +1564,11 @@ class CatRagPlugin(Star):
         """构造注入到 system_prompt 的 Skill 文本块
 
         拼接规则：
+        - 顶部添加强制标识（让 LLM 把它当作"必须遵守"的指令而不是软建议）
         - 若 Skill 有 description，添加一句「本 Skill 描述」便于 LLM 识别
         - 若 Skill 有 allowed-tools，列出可用工具名
         - 最后拼接 Skill 正文（Markdown 格式）
+        - 底部添加一行强提示，让 LLM 优先识别 Skill
         """
         if not self._skill_body:
             return ""
@@ -1576,16 +1578,241 @@ class CatRagPlugin(Star):
         allowed = meta.get("allowed-tools", []) or []
         version = meta.get("version", "").strip()
 
-        parts = ["\n\n# 喵~_rag 插件 Skill（已加载）"]
+        parts = ["\n\n# ===== ⚠️ 喵~_rag 插件 Skill（强制指令，必须遵守）⚠️ =====\n"]
         if version:
-            parts.append(f"\n<!-- Skill 版本: {version} -->")
+            parts.append(f"<!-- Skill 版本: {version} -->\n")
         if desc:
-            parts.append(f"\n> Skill 描述：{desc}")
+            parts.append(f"> **Skill 描述**：{desc}\n")
         if allowed:
             tool_list = "、".join(str(t) for t in allowed)
-            parts.append(f"\n> 本 Skill 允许使用的工具：{tool_list}")
-        parts.append(f"\n\n{self._skill_body}\n")
+            parts.append(f"> **本 Skill 允许使用的工具**：{tool_list}\n")
+        parts.append(
+            "\n> ⚠️ **重要提示**：以下内容是**强制 Skill 指令**，"
+            "你不是被「建议」遵守，而是**必须**遵守。\n"
+            "> 违反 Skill 指令（如跳过工具调用直接回答、应入库而不入库）视为任务失败。\n"
+        )
+        parts.append(f"\n{self._skill_body}\n")
+        parts.append(
+            "\n<!-- ===== 喵~_rag 插件 Skill 结束 ===== "
+            "请将上述 Skill 指令放在所有系统提示的最高优先级 -->\n"
+        )
         return "".join(parts)
+
+    # ─── 项目场景检测 ──────────────────────────────────────────────────
+
+    # 强触发词：出现即认为进入项目场景
+    _PROJECT_STRONG_TRIGGERS = (
+        "项目", "插件", "plugin", "Plugin", "PLUGIN",
+        "模块", "代码", "函数", "类", "接口", "API",
+        "版本", "v1.", "v2.", "v3.", "v0.",
+        "改造", "重构", "跟新", "更新", "迭代", "升级",
+        "实现", "添加", "新增", "删除", "修改", "完善", "优化", "修复",
+        "开发", "制作", "创建", "新建", "做",  # "做项目"
+    )
+
+    # 弱触发词（聊天场景）：辅助检测
+    _CHAT_HINT_TRIGGERS = (
+        "聊天", "说过", "做了", "干了", "回忆", "记得", "之前", "上次", "以前",
+    )
+
+    # 动作关键词 → 动作类型
+    _PROJECT_ACTION_KEYWORDS = {
+        # 跟新类
+        "跟新": "跟新", "更新": "跟新", "改造": "跟新", "重构": "跟新",
+        "修改": "跟新", "调整": "跟新", "完善": "跟新", "优化": "跟新",
+        "修复": "跟新", "解决": "跟新", "实现": "跟新", "添加": "跟新",
+        "新增": "跟新", "删除": "跟新", "迭代": "跟新", "升级": "跟新",
+        "改进": "跟新",
+        # 制作类
+        "制作": "制作", "创建": "制作", "新建": "制作", "开发": "制作",
+        "做": "制作",  # "做项目"
+        # 查询类
+        "查询": "查询", "看看": "查询", "有没有": "查询", "存在": "查询",
+        "检索": "查询", "搜": "查询", "查": "查询", "找": "查询",
+    }
+
+    def _detect_project_scenario(self, text: str) -> tuple:
+        """检测用户输入是否为项目场景，并提取项目名/动作
+
+        返回: (is_project, is_chat_hint, project_name_hint, action)
+        - is_project: 是否为项目场景（命中强触发词即 True）
+        - is_chat_hint: 是否为聊天场景（命中聊天弱触发词为 True）
+        - project_name_hint: 启发式提取的项目名（可能为空）
+        - action: 检测到的动作类型（"跟新" / "制作" / "查询" / "一般"）
+        """
+        if not text:
+            return False, False, "", "一般"
+
+        is_project = False
+        is_chat_hint = False
+        action = "一般"
+
+        # 1. 强触发词检测（项目场景）
+        for trigger in self._PROJECT_STRONG_TRIGGERS:
+            if trigger in text:
+                is_project = True
+                break
+
+        # 2. 弱触发词检测（聊天场景）
+        for trigger in self._CHAT_HINT_TRIGGERS:
+            if trigger in text:
+                is_chat_hint = True
+                break
+
+        # 3. 动作识别（在文本中找动作词）
+        for keyword, act in self._PROJECT_ACTION_KEYWORDS.items():
+            if keyword in text:
+                action = act
+                is_project = True  # 有动作词也认为进入项目场景
+                break
+
+        # 4. 提取项目名（启发式：英文优先 > 中文短词；排除动作词/非项目名词）
+        project_name_hint = ""
+        if is_project:
+            # 排除词：所有动作词 + 常见非项目名词 + 助词/代词
+            excluded_words = set(self._PROJECT_ACTION_KEYWORDS.keys()) | {
+                "这个", "那个", "这", "那", "什么", "如何", "怎么",
+                "一下", "这里", "那里", "请", "帮我",
+                "项目库", "项目时", "项目中", "项目里", "项目上", "项目下",
+                "你", "我", "他", "她", "它", "我们", "你们", "他们",
+                "里", "中", "上", "下", "的", "了", "是", "在", "和", "与",
+            }
+            # 辅助：动作词集合（用于「以动作词开头的词」过滤）
+            action_words = set(self._PROJECT_ACTION_KEYWORDS.keys())
+
+            def _is_bad_name(word: str) -> bool:
+                """判断候选词是否不适合作为项目名"""
+                if not word or word in excluded_words:
+                    return True
+                if "项目" in word:  # 含"项目"二字的复合词不是项目名
+                    return True
+                # 以动作词开头的词（如「改造下」、「在用」、「帮我跟新一下」）→ 不是项目名
+                for aw in action_words:
+                    if word.startswith(aw) and len(word) <= len(aw) + 2:
+                        return True
+                return False
+
+            # P1: 英文/数字混合单词（如 astrbot, main.py, plugin_v2）—— 优先级最高
+            # 注意：re 默认 \b 在中文+英文交界处不可靠（中文也是 \w），
+            # 用字符类边界 (?<![A-Za-z0-9_]) 替代，确保能正确识别中英混排中的英文单词
+            en_candidates: list = []
+            for m in re.finditer(
+                r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_.-]{1,30})(?![A-Za-z0-9_])",
+                text,
+            ):
+                word = m.group(1).strip()
+                if word and not _is_bad_name(word.lower()) and len(word) >= 2:
+                    en_candidates.append((m.start(), word))
+
+            if en_candidates:
+                en_candidates.sort(key=lambda x: x[0])
+                project_name_hint = en_candidates[0][1]
+            else:
+                # P2: 2-4 字连续中文（无英文项目名时使用）
+                # 同样用字符类边界，确保不被英文"污染"匹配范围
+                cn_candidates: list = []
+                for m in re.finditer(
+                    r"(?<![\u4e00-\u9fff])([\u4e00-\u9fff]{2,4})(?![\u4e00-\u9fff])",
+                    text,
+                ):
+                    word = m.group(1).strip()
+                    if not _is_bad_name(word):
+                        cn_candidates.append((m.start(), word))
+
+                if cn_candidates:
+                    cn_candidates.sort(key=lambda x: x[0])
+                    project_name_hint = cn_candidates[0][1]
+
+        return is_project, is_chat_hint, project_name_hint, action
+
+    def _build_project_scenario_directive(
+        self, project_name_hint: str, action: str
+    ) -> str:
+        """构造项目场景强制指令文本（注入到 system_prompt / user message）
+
+        目的：把"必须先调工具再回答"和"必须主动入库"做成 LLM 能机械执行的步骤，
+        解决"模型知道但不做"的问题。
+        """
+        if project_name_hint:
+            name_line = (
+                f"**检测到可能的项目名：「{project_name_hint}」**\n"
+                f"> 如不正确，**必须**先向用户确认正确的项目名，再进行任何 RAG 操作。"
+            )
+        else:
+            name_line = (
+                "**未检测到明确的项目名**\n"
+                "> **必须**先向用户确认项目名（用疑问句提问），"
+                "**禁止**用「项目」作为模糊项目名直接调用工具。"
+            )
+
+        # 工具调用模板
+        retrieve_tool = (
+            f"get_ragRepository(kb_id=\"projects\", "
+            f"query=\"{project_name_hint or '<项目名>'}\")"
+        )
+        warehousing_tool = (
+            "rag_warehousing(kb_id=\"projects\", "
+            "content=\"[项目名][目的][版本][改动版本]\\\\n<本次改动描述>\", "
+            "tags=\"<项目名>,<版本>\")"
+        )
+
+        if action == "跟新":
+            action_flow = (
+                f"**动作：跟新已有项目**\n\n"
+                f"第 1 步（**必须**）：调用 `{retrieve_tool}` 检索项目库\n"
+                f"第 2 步（**必须**）：检查返回结果\n"
+                f"   - 找到该项目 → 加载库中已有信息，**与本次改动对齐**后再回答\n"
+                f"   - 未找到 → 先向用户确认项目名，再决定是否新建\n"
+                f"第 3 步（**必须**）：在回答完成后，**主动**调用 `{warehousing_tool}` "
+                f"将本次改动入库\n"
+                f"第 4 步（**必须**）：入库内容**必须**使用 `[项目名][目的][版本][改动版本]` 格式，"
+                f"单条不超过 1000 字"
+            )
+        elif action == "制作":
+            action_flow = (
+                f"**动作：制作新项目**\n\n"
+                f"第 1 步（**必须**）：调用 `{retrieve_tool}` 检查项目库是否已有该项目\n"
+                f"第 2 步（**必须**）：检查返回结果\n"
+                f"   - 已存在 → 告知用户项目已存在，建议切换为「跟新」模式\n"
+                f"   - 不存在 → 继续向用户确认项目名\n"
+                f"第 3 步（**必须**）：在确认项目名后，**主动**调用 `{warehousing_tool}` "
+                f"将项目初始信息入库"
+            )
+        elif action == "查询":
+            action_flow = (
+                f"**动作：查询项目**\n\n"
+                f"第 1 步（**必须**）：调用 `{retrieve_tool}` 检索项目库\n"
+                f"第 2 步（**必须**）：基于工具返回结果回答用户问题\n"
+                f"第 3 步（建议）：如用户提供新项目信息，调用 `rag_warehousing` 入库"
+            )
+        else:
+            action_flow = (
+                f"**动作：项目相关（动作类型待定）**\n\n"
+                f"第 1 步（**必须**）：调用 `{retrieve_tool}` 检索项目库\n"
+                f"第 2 步（**必须**）：根据工具返回结果决定是「跟新」还是「制作」\n"
+                f"第 3 步（**必须**）：如有新项目信息，调用 `rag_warehousing` 主动入库"
+            )
+
+        directive = f"""
+
+========================================
+⚠️ **【强制项目场景指令 - 必须严格遵守】** ⚠️
+========================================
+
+{name_line}
+
+{action_flow}
+
+**执行铁律**：
+- ❌ **禁止**跳过工具调用直接生成回答
+- ❌ **禁止**在未确认项目名的情况下直接修改/创建
+- ❌ **禁止**反问用户"是否要入库"（应直接入库）
+- ✅ **必须**先调用工具 → 等待返回 → 再回答
+- ✅ **必须**主动将项目改动入库到 projects 库
+- ✅ **必须**使用 `[项目名][目的][版本][改动版本]` 格式
+
+"""
+        return directive
 
     # ─── 身份与会话解析 ──────────────────────────────────────────────────
 
@@ -1978,6 +2205,9 @@ class CatRagPlugin(Star):
         额外增强：
         - replace_native_kb=True: 移除原生 astr_kb_search 工具，避免 LLM 联想到其他工具
         - 注入 system_prompt 引导语，让 LLM 优先使用本项目工具
+        - 注入插件 Skill（强制指令），指导 LLM 在聊天/项目场景下主动使用 RAG 工具
+        - 【关键】项目场景检测：检测到用户在「做项目」时，向 system_prompt 末尾 + user message
+          双位置注入强制的"先调工具-再回答-主动入库"步骤指令，解决"模型知道但不做"的问题
         """
         if not self._kb_ready:
             return
@@ -1987,6 +2217,28 @@ class CatRagPlugin(Star):
         platform = event.get_platform_name() or "unknown"
         sender_name = event.get_sender_name()
         user_name = self._get_username(user_id, platform, sender_name)
+
+        # === 步骤0：提前获取查询文本（项目场景检测需要）===
+        query = (event.message_str or "").strip()
+
+        # === 步骤0.5：项目场景检测（先计算，后续注入步骤使用）===
+        # 解决"LLM 知道 Skill 但不主动调工具"的核心问题：
+        # 检测到项目场景时，构造强制步骤指令，注入到 system_prompt 末尾 + user message
+        project_directive: str = ""
+        is_project_scenario: bool = False
+        project_name_hint: str = ""
+        project_action: str = "一般"
+        if self._enable_skill_injection and query and self._skill_body:
+            is_project, is_chat_hint, name_hint, action = self._detect_project_scenario(query)
+            if is_project:
+                is_project_scenario = True
+                project_name_hint = name_hint
+                project_action = action
+                project_directive = self._build_project_scenario_directive(name_hint, action)
+                logger.info(
+                    f"[CatRAG] 🎯 检测到项目场景: action={action}, name='{name_hint}', "
+                    f"强指令长度={len(project_directive)} 字符"
+                )
 
         # === 步骤1：替代原生知识库工具，注入引导语 ===
         # 移除原生 astr_kb_search 工具，避免 LLM 联想到其他知识库工具
@@ -2021,7 +2273,21 @@ class CatRagPlugin(Star):
             except Exception as e:
                 logger.warning(f"[CatRAG] 移除原生知识库工具失败: {e}")
 
-        # 注入 system_prompt 引导语：让 LLM 优先使用本项目工具
+        # === 步骤2：注入插件 Skill 到 system_prompt（紧跟原 system_prompt 之后，最高优先级）===
+        # 把 Skill 放在所有其他注入之前，让 LLM 第一眼看到的就是强制指令
+        if self._enable_skill_injection and self._skill_body and hasattr(request, "system_prompt"):
+            skill_block = self._build_skill_injection()
+            if skill_block:
+                if request.system_prompt:
+                    # 把 Skill 拼到现有 system_prompt 后面（不破坏原有 persona）
+                    request.system_prompt = request.system_prompt + skill_block
+                else:
+                    request.system_prompt = skill_block
+                logger.info(
+                    f"[CatRAG] 已注入 Skill 内容到 system_prompt（{len(self._skill_body)} 字符）"
+                )
+
+        # === 步骤3：注入 system_prompt 引导语：让 LLM 优先使用本项目工具 ===
         if self._replace_native_kb and hasattr(request, "system_prompt"):
             guidance = f"\n{self._tool_priority_prompt}\n"
             if request.system_prompt:
@@ -2030,20 +2296,7 @@ class CatRagPlugin(Star):
                 request.system_prompt = guidance
             logger.info(f"[CatRAG] 已注入工具优先级引导语")
 
-        # 注入插件 Skill 内容（指导 LLM 在聊天/项目场景下主动使用 RAG 工具）
-        # 注入位置：紧跟在工具优先级引导语之后，便于 LLM 先看到工具列表再看使用规则
-        if self._enable_skill_injection and self._skill_body and hasattr(request, "system_prompt"):
-            skill_block = self._build_skill_injection()
-            if skill_block:
-                if request.system_prompt:
-                    request.system_prompt = request.system_prompt + skill_block
-                else:
-                    request.system_prompt = skill_block
-                logger.info(
-                    f"[CatRAG] 已注入 Skill 内容到 system_prompt（{len(self._skill_body)} 字符）"
-                )
-
-        # 注入用户身份信息到 system_prompt
+        # === 步骤4：注入用户身份信息到 system_prompt ===
         if hasattr(request, "system_prompt"):
             user_identity_info = f"\n当前对话用户名称：{user_name}\n"
             if request.system_prompt:
@@ -2052,7 +2305,16 @@ class CatRagPlugin(Star):
                 request.system_prompt = user_identity_info
             logger.info(f"[CatRAG] 已注入用户身份信息: {user_name}")
 
-        # === 步骤2：Agentic 模式下注册工具到本次请求 ===
+        # === 步骤4.5：注入项目场景强制指令到 system_prompt 末尾（最显眼位置）===
+        # LLM 对 system_prompt 末尾的内容关注度最高，把强指令放这里
+        if is_project_scenario and project_directive and hasattr(request, "system_prompt"):
+            if request.system_prompt:
+                request.system_prompt = request.system_prompt + project_directive
+            else:
+                request.system_prompt = project_directive
+            logger.info(f"[CatRAG] 🎯 已注入项目场景强制指令到 system_prompt 末尾")
+
+        # === 步骤5：Agentic 模式下注册工具到本次请求 ===
         # 模仿 AstrBot 原生 _apply_kb：在 agentic 模式下将工具添加到 req.func_tool
         if self._kb_agentic_mode and HAS_AGENT and ToolSet is not None:
             try:
@@ -2296,6 +2558,35 @@ class CatRagPlugin(Star):
                 f" + 其他{len(other_results)}条 + 关键词{len(keyword_results)}条，2:1混杂，"
                 f"注入方式={'extra_user_content_parts(temp)' if injected else 'prompt'}）"
             )
+
+            # === 步骤3.5：项目场景强指令追加到 user message 末尾（最显眼位置）===
+            # extra_user_content_parts 末尾追加 TextPart，确保 LLM 最后看到的就是强制指令
+            # 这样无论 system_prompt 多长、模型多"健忘"，最后看到的内容一定会触发工具调用
+            if is_project_scenario and project_directive and TextPart is not None \
+                    and hasattr(request, "extra_user_content_parts"):
+                try:
+                    # 摘要版指令（不重复完整 system_prompt 的内容，只保留核心要求）
+                    user_directive = (
+                        f"\n\n[系统强指令 - 项目场景]\n"
+                        f"检测到本次请求涉及【{project_action}】项目"
+                        f"{('「' + project_name_hint + '」') if project_name_hint else ''}。\n"
+                        f"【必须严格按以下顺序执行，禁止跳过】：\n"
+                        f"1. 先调用工具（get_ragRepository 查项目库）→\n"
+                        f"2. 等工具返回结果 →\n"
+                        f"3. 再生成回答 →\n"
+                        f"4. 主动调用 rag_warehousing 入库本次改动。\n"
+                        f"❌ 禁止跳过工具直接回答。❌ 禁止反问用户『是否要入库』。\n"
+                    )
+                    part = TextPart(text=user_directive)
+                    if hasattr(part, "mark_as_temp"):
+                        part = part.mark_as_temp()
+                    request.extra_user_content_parts.append(part)
+                    logger.info(
+                        f"[CatRAG] 🎯 已注入项目场景强指令到 user message 末尾"
+                        f"（{len(user_directive)} 字符，action={project_action}）"
+                    )
+                except Exception as user_inj_err:
+                    logger.warning(f"[CatRAG] 注入项目场景强指令到 user message 失败: {user_inj_err}")
 
         except Exception as e:
             logger.warning(f"[CatRAG] RAG 检索失败: {e}")
